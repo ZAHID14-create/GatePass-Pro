@@ -1,0 +1,39 @@
+services:
+  - type: web
+    name: gatepass-pro-backend
+    runtime: node
+    rootDir: backend
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 5000
+      - key: MONGODB_URI
+        sync: false
+      - key: MONGODB_DB_NAME
+        value: gatepass_db
+      - key: GATEPASS_ID_KEY
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: JWT_EXPIRES_IN
+        value: 8h
+      - key: ADMIN_USER_ID
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false
+      - key: DEMO_MODE
+        value: false
+      - key: ALLOW_DEMO_RESET
+        value: false
+      - key: DEMO_DATASET_DB
+        value: gatepass_demo_db
+      - key: PROTECT_PRODUCTION_DATA
+        value: true
+      - key: DEMO_ACCESS_KEY
+        sync: false
