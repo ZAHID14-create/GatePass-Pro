@@ -1,5 +1,5 @@
 const mongoose = require('mongoose');
-const { isProtectedDatabaseName } = require('./demoConfig');
+const { ISOLATED_DEMO_DATABASE, isProtectedDatabaseName } = require('./demoConfig');
 
 function sanitizeConnectionMessage(message) {
   return String(message || 'Unknown database connection error')
@@ -72,9 +72,13 @@ async function connectDatabase() {
       console.warn(
         `[MongoDB] Safety notice: Connected to protected database '${connectedDbName}'. Demonstration reset is strictly blocked.`
       );
-    } else if (configuredDemoDb && connectedDbName !== configuredDemoDb) {
+    } else if (configuredDemoDb !== ISOLATED_DEMO_DATABASE) {
       console.warn(
-        `[MongoDB] Safety notice: Connected database '${connectedDbName}' does not match DEMO_DATASET_DB='${configuredDemoDb}'. Demonstration reset is blocked.`
+        `[MongoDB] Safety notice: DEMO_DATASET_DB='${configuredDemoDb || ''}' must equal '${ISOLATED_DEMO_DATABASE}'. Demonstration reset is blocked.`
+      );
+    } else if (connectedDbName !== ISOLATED_DEMO_DATABASE) {
+      console.warn(
+        `[MongoDB] Safety notice: Connected database '${connectedDbName}' is not '${ISOLATED_DEMO_DATABASE}'. Demonstration reset is blocked.`
       );
     }
   }

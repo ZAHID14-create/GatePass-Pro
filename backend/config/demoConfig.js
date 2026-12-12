@@ -1,5 +1,7 @@
 const crypto = require('crypto');
 
+const ISOLATED_DEMO_DATABASE = 'gatepass_demo_db';
+
 const PROTECTED_PRODUCTION_DATABASES = new Set([
   'gatepass_db',
   'gatepass_prod',
@@ -57,27 +59,30 @@ function isProductionDataProtected() {
   return process.env.PROTECT_PRODUCTION_DATA === 'true';
 }
 
+/**
+ * Allows demonstration reset ONLY when connected to the isolated `gatepass_demo_db`
+ * database with explicit demo reset environment flags enabled, while keeping
+ * production databases (including `gatepass_db`) strictly protected even when
+ * `PROTECT_PRODUCTION_DATA=true`.
+ */
 function isDemoResetAllowed(currentDbName) {
-  if (!isDemoModeEnabled()) {
-    return { allowed: false, reason: 'Demonstration mode is not enabled on this server.' };
-  }
-  if (isProductionDataProtected()) {
-    return { allowed: false, reason: 'Reset blocked: production data protection is active.' };
-  }
   if (isProtectedDatabaseName(currentDbName)) {
     return {
       allowed: false,
       reason: `Reset blocked: database '${currentDbName || 'unknown'}' is protected and cannot be reset.`
     };
   }
+  if (!isDemoModeEnabled()) {
+    return { allowed: false, reason: 'Demonstration mode is not enabled on this server.' };
+  }
   if (process.env.ALLOW_DEMO_RESET !== 'true') {
     return { allowed: false, reason: 'Demonstration reset is not enabled (ALLOW_DEMO_RESET is not true).' };
   }
-  const allowedDemoDb = process.env.DEMO_DATASET_DB && process.env.DEMO_DATASET_DB.trim();
+  const allowedDemoDb = typeof process.env.DEMO_DATASET_DB === 'string' ? process.env.DEMO_DATASET_DB.trim() : '';
   if (!allowedDemoDb) {
     return {
       allowed: false,
-      reason: 'Reset blocked: active database is not explicitly designated in DEMO_DATASET_DB.'
+      reason: `Reset blocked: DEMO_DATASET_DB must be set to '${ISOLATED_DEMO_DATABASE}'.`
     };
   }
   if (isProtectedDatabaseName(allowedDemoDb)) {
@@ -86,16 +91,29 @@ function isDemoResetAllowed(currentDbName) {
       reason: `Reset blocked: DEMO_DATASET_DB cannot target protected database '${allowedDemoDb}'.`
     };
   }
-  if (currentDbName !== allowedDemoDb) {
+  if (allowedDemoDb !== ISOLATED_DEMO_DATABASE) {
     return {
       allowed: false,
-      reason: 'Reset blocked: active database is not explicitly designated in DEMO_DATASET_DB.'
+      reason: `Reset blocked: DEMO_DATASET_DB must be '${ISOLATED_DEMO_DATABASE}'.`
+    };
+  }
+  if (currentDbName !== ISOLATED_DEMO_DATABASE) {
+    if (isProductionDataProtected()) {
+      return {
+        allowed: false,
+        reason: 'Reset blocked: production data protection is active.'
+      };
+    }
+    return {
+      allowed: false,
+      reason: `Reset blocked: active database '${currentDbName}' is not the isolated demonstration database '${ISOLATED_DEMO_DATABASE}'.`
     };
   }
   return { allowed: true, reason: '' };
 }
 
 module.exports = {
+  ISOLATED_DEMO_DATABASE,
   PROTECTED_PRODUCTION_DATABASES,
   isProtectedDatabaseName,
   isDemoModeEnabled,

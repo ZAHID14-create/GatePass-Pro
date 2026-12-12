@@ -15,7 +15,7 @@ services:
       - key: MONGODB_URI
         sync: false
       - key: MONGODB_DB_NAME
-        value: gatepass_db
+        value: gatepass_demo_db
       - key: GATEPASS_ID_KEY
         sync: false
       - key: JWT_SECRET
@@ -29,9 +29,9 @@ services:
       - key: CORS_ORIGIN
         sync: false
       - key: DEMO_MODE
-        value: false
+        value: true
       - key: ALLOW_DEMO_RESET
-        value: false
+        value: true
       - key: DEMO_DATASET_DB
         value: gatepass_demo_db
       - key: PROTECT_PRODUCTION_DATA

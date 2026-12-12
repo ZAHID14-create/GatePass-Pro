@@ -6,7 +6,9 @@ const GatePass = require('../models/GatePass');
 const BlockedVisitor = require('../models/BlockedVisitor');
 const PassCounter = require('../models/PassCounter');
 const Employee = require('../models/Employee');
+const Admin = require('../models/Admin');
 const { resetRoundRobinCounters } = require('../config/purposeMapping');
+const { seedInitialData } = require('../config/seedData');
 const { isDemoResetAllowed } = require('../config/demoConfig');
 
 async function createPreResetBackup() {
@@ -77,6 +79,9 @@ async function executeDemonstrationReset() {
     await BlockedVisitor.deleteMany({});
 
     const counterRes = await PassCounter.updateMany({}, { $set: { lastNumber: 0 } });
+    if ((await Admin.countDocuments()) > 0) {
+      await seedInitialData();
+    }
     resetRoundRobinCounters();
 
     return {

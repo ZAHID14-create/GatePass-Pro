@@ -17,7 +17,7 @@ process.env.ADMIN_USER_ID = testAdminUser;
 process.env.ADMIN_PASSWORD = testAdminPassword;
 process.env.CORS_ORIGIN = 'http://localhost:5173, https://gatepass-demo.vercel.app';
 process.env.PORT = '5099';
-process.env.RESET_RATE_LIMIT_MAX = '10';
+process.env.RESET_RATE_LIMIT_MAX = '30';
 process.env.DEMO_MODE = 'false';
 process.env.ALLOW_DEMO_RESET = 'false';
 process.env.PROTECT_PRODUCTION_DATA = 'false';
@@ -536,10 +536,11 @@ async function runTests() {
     assert.strictEqual(passwordlessBlocked.status, 403);
     assert.strictEqual(await Visitor.countDocuments(), 6);
 
-    // 10d. Demo session access key & production-data protection guards
+    // 10d. Demo session access key & isolated demonstration reset guards
     process.env.DEMO_MODE = 'true';
     process.env.ALLOW_DEMO_RESET = 'true';
-    process.env.DEMO_DATASET_DB = 'gatepass_test_db';
+    process.env.DEMO_DATASET_DB = 'gatepass_demo_db';
+    process.env.PROTECT_PRODUCTION_DATA = 'true';
     process.env.DEMO_ACCESS_KEY = 'TestDemoSecretKey!2026';
 
     const missingDemoKey = await requestJson(port, 'POST', '/api/auth/demo-session', {});
@@ -555,37 +556,21 @@ async function runTests() {
     const demoStats = await requestJson(port, 'GET', '/api/dashboard/stats', null, validDemoSession.body.token);
     assert.strictEqual(demoStats.status, 200);
 
-    // PROTECT_PRODUCTION_DATA=true must block even demo reset
-    process.env.PROTECT_PRODUCTION_DATA = 'true';
-    const protectedReset = await requestJson(
+    // Non-demo database (gatepass_test_db) must reject reset even with demo env flags enabled
+    const nonDemoDbReset = await requestJson(
       port,
       'POST',
       '/api/admin/reset-demonstration-data',
       { confirmed: true },
       validDemoSession.body.token
     );
-    assert.strictEqual(protectedReset.status, 403);
+    assert.strictEqual(nonDemoDbReset.status, 403);
     assert.strictEqual(await Visitor.countDocuments(), 6);
 
-    // Wrong DEMO_DATASET_DB must block reset
-    process.env.PROTECT_PRODUCTION_DATA = 'false';
-    process.env.DEMO_DATASET_DB = 'some_other_db';
-    const wrongDbReset = await requestJson(
-      port,
-      'POST',
-      '/api/admin/reset-demonstration-data',
-      { confirmed: true },
-      validDemoSession.body.token
-    );
-    assert.strictEqual(wrongDbReset.status, 403);
-    assert.strictEqual(await Visitor.countDocuments(), 6);
-
-    // 10e. Valid demo reset (no username/password fields, matching DEMO_DATASET_DB) succeeds
-    process.env.DEMO_DATASET_DB = 'gatepass_test_db';
-
-    // Production database protection must ALWAYS reject gatepass_db even if env flags allow demo reset
+    // Production database protection must ALWAYS reject gatepass_db regardless of env flags or credentials
     assert.strictEqual(isProtectedDatabaseName('gatepass_db'), true);
     assert.strictEqual(isProtectedDatabaseName('GATEPASS_DB'), true);
+    process.env.PROTECT_PRODUCTION_DATA = 'false';
     process.env.DEMO_DATASET_DB = 'gatepass_db';
     assert.strictEqual(
       isDemoResetAllowed('gatepass_db').allowed,
@@ -593,104 +578,280 @@ async function runTests() {
       'gatepass_db must never be allowed to reset even when PROTECT_PRODUCTION_DATA=false'
     );
     process.env.DEMO_DATASET_DB = 'gatepass_demo_db';
-    assert.strictEqual(isDemoResetAllowed('gatepass_demo_db').allowed, true);
-
-    // Restore isolated test DB name for live reset execution test
-    process.env.DEMO_DATASET_DB = 'gatepass_test_db';
-
-    // Direct service call must reject when database does not match DEMO_DATASET_DB
-    process.env.DEMO_DATASET_DB = 'other_demo_db';
-    await assert.rejects(
-      () => adminResetService.executeDemonstrationReset(),
-      (err) => err.statusCode === 403
+    assert.strictEqual(
+      isDemoResetAllowed('gatepass_db').allowed,
+      false,
+      'gatepass_db must never be allowed to reset even when DEMO_DATASET_DB=gatepass_demo_db'
     );
-    process.env.DEMO_DATASET_DB = 'gatepass_test_db';
 
-    const validDemoReset = await requestJson(
-      port,
-      'POST',
-      '/api/admin/reset-demonstration-data',
-      { confirmed: true },
-      validDemoSession.body.token
+    const originalDbName = mongoose.connection.name;
+    try {
+      mongoose.connection.name = 'gatepass_db';
+      process.env.PROTECT_PRODUCTION_DATA = 'true';
+      const prodProtectedReset = await requestJson(
+        port,
+        'POST',
+        '/api/admin/reset-demonstration-data',
+        { confirmed: true },
+        validDemoSession.body.token
+      );
+      assert.strictEqual(prodProtectedReset.status, 403, 'Reset on gatepass_db must be rejected with PROTECT_PRODUCTION_DATA=true');
+
+      process.env.PROTECT_PRODUCTION_DATA = 'false';
+      process.env.DEMO_DATASET_DB = 'gatepass_db';
+      const prodUnprotectedCredReset = await requestJson(
+        port,
+        'POST',
+        '/api/admin/reset-demonstration-data',
+        { userId: testAdminUser, password: testAdminPassword, confirmed: true },
+        token
+      );
+      assert.strictEqual(
+        prodUnprotectedCredReset.status,
+        403,
+        'Reset on gatepass_db must be rejected regardless of PROTECT_PRODUCTION_DATA or admin credentials'
+      );
+      assert.strictEqual(await Visitor.countDocuments(), 6);
+    } finally {
+      mongoose.connection.name = originalDbName;
+    }
+
+    // Isolated demo database validation conditions (keeping PROTECT_PRODUCTION_DATA=true)
+    process.env.PROTECT_PRODUCTION_DATA = 'true';
+    process.env.DEMO_MODE = 'true';
+    process.env.ALLOW_DEMO_RESET = 'true';
+    process.env.DEMO_DATASET_DB = 'gatepass_demo_db';
+    assert.strictEqual(
+      isDemoResetAllowed('gatepass_demo_db').allowed,
+      true,
+      'gatepass_demo_db must be allowed to reset with PROTECT_PRODUCTION_DATA=true when all demo flags match'
     );
-    assert.strictEqual(validDemoReset.status, 200);
-    assert.strictEqual(validDemoReset.body.success, true);
-    assert.strictEqual(validDemoReset.body.message, 'System reset completed successfully.');
-    assert.strictEqual(validDemoReset.body.database, 'gatepass_test_db');
 
-    const testBackupPath = path.join(__dirname, '..', 'backups', validDemoReset.body.backupFile);
-    assert(fs.existsSync(testBackupPath), 'Pre-reset JSON backup must be created');
-    const backupSnapshot = JSON.parse(fs.readFileSync(testBackupPath, 'utf8'));
-    assert.strictEqual(backupSnapshot.database, 'gatepass_test_db');
-    assert.strictEqual(backupSnapshot.collections.employees.length, 10);
-    fs.unlinkSync(testBackupPath);
+    try {
+      // Simulate isolated gatepass_demo_db connection name while running against disposable test DB
+      mongoose.connection.name = 'gatepass_demo_db';
 
-    assert.strictEqual(await Visitor.countDocuments(), 0, 'Visitors must be cleared after reset');
-    assert.strictEqual(await GatePass.countDocuments(), 0, 'Gate passes must be cleared after reset');
-    assert.strictEqual(await BlockedVisitor.countDocuments(), 0, 'Blocked visitors must be cleared after reset');
-    const preservedEmployees = await Employee.find({}).sort({ employeeId: 1 }).lean();
-    assert.strictEqual(preservedEmployees.length, 10, 'Employees must be preserved after reset');
-    assert.deepStrictEqual(
-      preservedEmployees.map((e) => e.employeeId),
-      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-      'All employee IDs 1..10 must be preserved after reset'
-    );
-    const resetCounters = await PassCounter.find({}).lean();
-    assert.strictEqual(resetCounters.length, 11, 'All 11 purpose pass counters must be preserved after reset');
-    assert(
-      resetCounters.every((c) => c.lastNumber === 0),
-      'All 11 pass counters must be reset to 0'
-    );
-    assert.strictEqual(await Admin.countDocuments(), 1, 'Admin account must be preserved after reset');
+      // Reject when DEMO_MODE=false
+      process.env.DEMO_MODE = 'false';
+      assert.strictEqual(isDemoResetAllowed('gatepass_demo_db').allowed, false);
+      const demoModeFalseReset = await requestJson(
+        port,
+        'POST',
+        '/api/admin/reset-demonstration-data',
+        { confirmed: true },
+        validDemoSession.body.token
+      );
+      assert.strictEqual(demoModeFalseReset.status, 403);
+      assert.strictEqual(await Visitor.countDocuments(), 6);
+      process.env.DEMO_MODE = 'true';
 
-    // Verify pass numbering restarts at 001 and round-robin alternation still works after reset
-    const postResetVisitor1 = await requestJson(
-      port,
-      'POST',
-      '/api/visitor/register',
-      {
-        name: 'Post Reset Host1',
-        phoneNumber: '9876500001',
-        idProofType: 'Aadhaar Card',
-        idProofNumber: '111122223333',
-        purpose: 'Project / Work Discussion'
-      },
-      validDemoSession.body.token
-    );
-    assert.strictEqual(postResetVisitor1.status, 200);
-    assert.strictEqual(postResetVisitor1.body.visitor.passNumber, 'PASS-P001');
-    assert.strictEqual(postResetVisitor1.body.visitor.hostEmployee, 'Hemanth M');
+      // Reject when ALLOW_DEMO_RESET=false
+      process.env.ALLOW_DEMO_RESET = 'false';
+      assert.strictEqual(isDemoResetAllowed('gatepass_demo_db').allowed, false);
+      const allowDemoFalseReset = await requestJson(
+        port,
+        'POST',
+        '/api/admin/reset-demonstration-data',
+        { confirmed: true },
+        validDemoSession.body.token
+      );
+      assert.strictEqual(allowDemoFalseReset.status, 403);
+      assert.strictEqual(await Visitor.countDocuments(), 6);
+      process.env.ALLOW_DEMO_RESET = 'true';
 
-    const postResetVisitor2 = await requestJson(
-      port,
-      'POST',
-      '/api/visitor/register',
-      {
-        name: 'Post Reset Host2',
-        phoneNumber: '9876500002',
-        idProofType: 'Aadhaar Card',
-        idProofNumber: '444455556666',
-        purpose: 'Project / Work Discussion'
-      },
-      validDemoSession.body.token
-    );
-    assert.strictEqual(postResetVisitor2.status, 200);
-    assert.strictEqual(postResetVisitor2.body.visitor.passNumber, 'PASS-P002');
-    assert.strictEqual(postResetVisitor2.body.visitor.hostEmployee, 'Joshua Jebaasir A');
+      // Reject when DEMO_DATASET_DB does not equal gatepass_demo_db
+      process.env.DEMO_DATASET_DB = 'some_other_db';
+      const wrongDemoDbReset = await requestJson(
+        port,
+        'POST',
+        '/api/admin/reset-demonstration-data',
+        { confirmed: true },
+        validDemoSession.body.token
+      );
+      assert.strictEqual(wrongDemoDbReset.status, 403);
+      assert.strictEqual(await Visitor.countDocuments(), 6);
+      process.env.DEMO_DATASET_DB = 'gatepass_demo_db';
 
-    // Concurrent reset calls must be serialized / rejected with 409
-    const concurrentResults = await Promise.allSettled([
-      adminResetService.executeDemonstrationReset(),
-      adminResetService.executeDemonstrationReset()
-    ]);
-    const fulfilledConcurrent = concurrentResults.filter((r) => r.status === 'fulfilled');
-    const rejectedConcurrent = concurrentResults.filter((r) => r.status === 'rejected');
-    assert.strictEqual(fulfilledConcurrent.length, 1, 'Only one concurrent reset may execute');
-    assert.strictEqual(rejectedConcurrent.length, 1, 'Second concurrent reset must be rejected');
-    assert.strictEqual(rejectedConcurrent[0].reason.statusCode, 409);
-    const concurrentBackupPath = path.join(__dirname, '..', 'backups', fulfilledConcurrent[0].value.backupFile);
-    if (fs.existsSync(concurrentBackupPath)) {
-      fs.unlinkSync(concurrentBackupPath);
+      // Reject attempts to select an arbitrary database via top-level or nested request body or query params
+      const bodyDbOverrideAttempt = await requestJson(
+        port,
+        'POST',
+        '/api/admin/reset-demonstration-data',
+        { confirmed: true, database: 'gatepass_db' },
+        validDemoSession.body.token
+      );
+      assert.strictEqual(bodyDbOverrideAttempt.status, 400);
+
+      const nestedBodyDbOverrideAttempt = await requestJson(
+        port,
+        'POST',
+        '/api/admin/reset-demonstration-data',
+        {
+          confirmed: true,
+          metadata: {
+            config: {
+              TargetDatabase: 'gatepass_db'
+            }
+          }
+        },
+        validDemoSession.body.token
+      );
+      assert.strictEqual(nestedBodyDbOverrideAttempt.status, 400);
+
+      const arrayBodyDbOverrideAttempt = await requestJson(
+        port,
+        'POST',
+        '/api/admin/reset-demonstration-data',
+        {
+          confirmed: true,
+          targets: [{ name: 'ok' }, { nested: { DbName: 'gatepass_demo_db' } }]
+        },
+        validDemoSession.body.token
+      );
+      assert.strictEqual(arrayBodyDbOverrideAttempt.status, 400);
+
+      const queryDbOverrideAttempt = await requestJson(
+        port,
+        'POST',
+        '/api/admin/reset-demonstration-data?db=gatepass_demo_db',
+        { confirmed: true },
+        validDemoSession.body.token
+      );
+      assert.strictEqual(queryDbOverrideAttempt.status, 400);
+
+      const nestedQueryDbOverrideAttempt = await requestJson(
+        port,
+        'POST',
+        '/api/admin/reset-demonstration-data?filter[0][MONGODB_DB_NAME]=gatepass_db',
+        { confirmed: true },
+        validDemoSession.body.token
+      );
+      assert.strictEqual(nestedQueryDbOverrideAttempt.status, 400);
+      assert.strictEqual(await Visitor.countDocuments(), 6);
+
+      // /api/auth/mode reports demoResetEnabled=true only when all isolated demo conditions hold
+      const modeAllowed = await requestJson(port, 'GET', '/api/auth/mode');
+      assert.strictEqual(modeAllowed.status, 200);
+      assert.strictEqual(modeAllowed.body.demoMode, true);
+      assert.strictEqual(modeAllowed.body.demoResetEnabled, true);
+
+      // 10e. Valid isolated demo reset with ordinary nested metadata and PROTECT_PRODUCTION_DATA=true succeeds
+      const validDemoReset = await requestJson(
+        port,
+        'POST',
+        '/api/admin/reset-demonstration-data?source=dashboard',
+        {
+          confirmed: true,
+          context: {
+            reason: 'Scheduled demo reset',
+            tags: ['demo', 'database-safe-label']
+          }
+        },
+        validDemoSession.body.token
+      );
+      assert.strictEqual(validDemoReset.status, 200);
+      assert.strictEqual(validDemoReset.body.success, true);
+      assert.strictEqual(validDemoReset.body.message, 'System reset completed successfully.');
+      assert.strictEqual(validDemoReset.body.database, 'gatepass_demo_db');
+
+      const testBackupPath = path.join(__dirname, '..', 'backups', validDemoReset.body.backupFile);
+      assert(fs.existsSync(testBackupPath), 'Pre-reset JSON backup must be created');
+      const backupSnapshot = JSON.parse(fs.readFileSync(testBackupPath, 'utf8'));
+      assert.strictEqual(backupSnapshot.database, 'gatepass_demo_db');
+      assert.strictEqual(backupSnapshot.collections.employees.length, 10);
+      fs.unlinkSync(testBackupPath);
+
+      assert.strictEqual(await Visitor.countDocuments(), 0, 'Visitors must be cleared after reset');
+      assert.strictEqual(await GatePass.countDocuments(), 0, 'Gate passes must be cleared after reset');
+      assert.strictEqual(await BlockedVisitor.countDocuments(), 0, 'Blocked visitors must be cleared after reset');
+      const preservedEmployees = await Employee.find({}).sort({ employeeId: 1 }).lean();
+      assert.strictEqual(preservedEmployees.length, 10, 'Employees must be preserved after reset');
+      assert.deepStrictEqual(
+        preservedEmployees.map((e) => e.employeeId),
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        'All employee IDs 1..10 must be preserved after reset'
+      );
+      const resetCounters = await PassCounter.find({}).lean();
+      assert.strictEqual(resetCounters.length, 11, 'All 11 purpose pass counters must be preserved after reset');
+      assert(
+        resetCounters.every((c) => c.lastNumber === 0),
+        'All 11 pass counters must be reset to 0'
+      );
+      assert.strictEqual(await Admin.countDocuments(), 1, 'Admin account must be preserved after reset');
+
+      const postResetPurposes = await requestJson(port, 'GET', '/api/purposes', null, validDemoSession.body.token);
+      assert.strictEqual(postResetPurposes.status, 200);
+      assert.strictEqual(postResetPurposes.body.length, 11, 'All 11 visit purposes must be preserved after reset');
+
+      const postResetMappings = await requestJson(port, 'GET', '/api/purposes/mappings', null, validDemoSession.body.token);
+      assert.strictEqual(postResetMappings.status, 200);
+      assert.strictEqual(postResetMappings.body['Project / Work Discussion'].name, 'Hemanth M / Joshua Jebaasir A');
+
+      // Verify pass numbering restarts at 001 and round-robin alternation still works after reset
+      const postResetVisitor1 = await requestJson(
+        port,
+        'POST',
+        '/api/visitor/register',
+        {
+          name: 'Post Reset Host1',
+          phoneNumber: '9876500001',
+          idProofType: 'Aadhaar Card',
+          idProofNumber: '111122223333',
+          purpose: 'Project / Work Discussion'
+        },
+        validDemoSession.body.token
+      );
+      assert.strictEqual(postResetVisitor1.status, 200);
+      assert.strictEqual(postResetVisitor1.body.visitor.passNumber, 'PASS-P001');
+      assert.strictEqual(postResetVisitor1.body.visitor.hostEmployee, 'Hemanth M');
+
+      const postResetVisitor2 = await requestJson(
+        port,
+        'POST',
+        '/api/visitor/register',
+        {
+          name: 'Post Reset Host2',
+          phoneNumber: '9876500002',
+          idProofType: 'Aadhaar Card',
+          idProofNumber: '444455556666',
+          purpose: 'Project / Work Discussion'
+        },
+        validDemoSession.body.token
+      );
+      assert.strictEqual(postResetVisitor2.status, 200);
+      assert.strictEqual(postResetVisitor2.body.visitor.passNumber, 'PASS-P002');
+      assert.strictEqual(postResetVisitor2.body.visitor.hostEmployee, 'Joshua Jebaasir A');
+
+      // Concurrent HTTP reset requests cannot execute multiple resets (1 succeeds 200, 1 rejected 409)
+      const concurrentHttpResets = await Promise.all([
+        requestJson(port, 'POST', '/api/admin/reset-demonstration-data', { confirmed: true }, validDemoSession.body.token),
+        requestJson(port, 'POST', '/api/admin/reset-demonstration-data', { confirmed: true }, validDemoSession.body.token)
+      ]);
+      const okHttpResets = concurrentHttpResets.filter((r) => r.status === 200);
+      const conflictHttpResets = concurrentHttpResets.filter((r) => r.status === 409);
+      assert.strictEqual(okHttpResets.length, 1, 'Only one concurrent HTTP reset may succeed');
+      assert.strictEqual(conflictHttpResets.length, 1, 'Second concurrent HTTP reset must fail with 409');
+      const httpConcurrentBackup = path.join(__dirname, '..', 'backups', okHttpResets[0].body.backupFile);
+      if (fs.existsSync(httpConcurrentBackup)) {
+        fs.unlinkSync(httpConcurrentBackup);
+      }
+
+      // Concurrent service calls must also be serialized / rejected with 409
+      const concurrentResults = await Promise.allSettled([
+        adminResetService.executeDemonstrationReset(),
+        adminResetService.executeDemonstrationReset()
+      ]);
+      const fulfilledConcurrent = concurrentResults.filter((r) => r.status === 'fulfilled');
+      const rejectedConcurrent = concurrentResults.filter((r) => r.status === 'rejected');
+      assert.strictEqual(fulfilledConcurrent.length, 1, 'Only one concurrent reset may execute');
+      assert.strictEqual(rejectedConcurrent.length, 1, 'Second concurrent reset must be rejected');
+      assert.strictEqual(rejectedConcurrent[0].reason.statusCode, 409);
+      const concurrentBackupPath = path.join(__dirname, '..', 'backups', fulfilledConcurrent[0].value.backupFile);
+      if (fs.existsSync(concurrentBackupPath)) {
+        fs.unlinkSync(concurrentBackupPath);
+      }
+    } finally {
+      mongoose.connection.name = originalDbName;
     }
 
     // Verify reset endpoint remains protected against unauthenticated requests & rate limiting
@@ -698,7 +859,7 @@ async function runTests() {
     assert.strictEqual(unauthDemoReset.status, 401);
 
     let hitResetRateLimit = false;
-    for (let i = 0; i < 12; i += 1) {
+    for (let i = 0; i < 35; i += 1) {
       const attempt = await requestJson(
         port,
         'POST',
